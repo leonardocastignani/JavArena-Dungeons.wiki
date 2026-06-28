@@ -1,0 +1,123 @@
+# ⚙️ Principi SOLID e Design Pattern
+
+Questa pagina descrive come i principi SOLID e i principali Design Pattern vengono applicati nel progetto, con esempi concreti dal codice.
+
+---
+
+## SRP — Single Responsibility Principle
+
+Ogni classe ha una sola ragione per cambiare.
+
+| Classe | Responsabilità unica |
+|--------|---------------------|
+| `CharacterStats` | Gestire e validare le statistiche numeriche di un'entità |
+| `MonsterLoader` | Caricare i template dei mostri da file (solo I/O) |
+| `RandomMonsterGenerator` | Decidere quale mostro generare e scalarne le statistiche |
+| `TurnResult` | Trasportare il risultato di un'azione (DTO immutabile) |
+| `GameConfig` | Centralizzare le costanti di bilanciamento |
+| `SceneManager` | Gestire la navigazione tra scene e l'iniezione delle dipendenze |
+
+**Refactoring applicato:** nella versione precedente, `MonsterFactory` univa caricamento dei template, scelta casuale e scaling delle statistiche. Dopo la revisione, questi compiti sono stati separati in `MonsterLoader` (I/O) e `RandomMonsterGenerator` (generazione), ciascuno con responsabilità chiara.
+
+---
+
+## OCP — Open/Closed Principle
+
+Il progetto è aperto all'estensione e chiuso alla modifica in due aree principali.
+
+### Azioni di combattimento (Strategy Pattern)
+
+Aggiungere una nuova azione (es. magia, difesa, abilità speciale) non richiede modificare né `BattleEngine` né `ArenaController`: basta creare una nuova classe che implementa `CombatAction`.
+
+```java
+// Nuova azione senza toccare classi esistenti:
+public class MagicAttackAction implements CombatAction {
+    @Override
+    public TurnResult execute(Combatant attacker, Combatant defender, Random rng) {
+        // logica della magia...
+    }
+}
+```
+
+### Generazione dei mostri (Strategy/Factory)
+
+Aggiungere una nuova strategia di generazione (es. boss, difficoltà fissa, nemici di test) non richiede modificare `MonsterLoader` o il codice esistente: basta implementare `MonsterGenerator`.
+
+```java
+public class BossMonsterGenerator implements MonsterGenerator {
+    @Override
+    public Monster generate(int playerLevel) {
+        // genera sempre un boss rinforzato
+    }
+}
+```
+
+---
+
+## LSP — Liskov Substitution Principle
+
+`Player` e `Monster` implementano entrambi `Combatant`. `BattleEngine` e le `CombatAction` operano esclusivamente sul tipo `Combatant`: possono ricevere indifferentemente un `Player` o un `Monster` e il comportamento atteso (calcolo danni, verifica vita) è corretto in entrambi i casi.
+
+```java
+// BattleEngine non sa se sta processando un Player o un Monster:
+public TurnResult executeAction(Combatant attacker, Combatant defender, CombatAction action) {
+    return action.execute(attacker, defender, this.random);
+}
+```
+
+---
+
+## ISP — Interface Segregation Principle
+
+Le interfacce sono piccole e specifiche:
+
+- `Combatant` → solo i metodi necessari per partecipare a una battaglia (5 metodi)
+- `CombatAction` → solo il metodo `execute` (1 metodo)
+- `MonsterGenerator` → solo il metodo `generate` (1 metodo)
+- `IPlayerRepository` → solo le operazioni CRUD necessarie (4 metodi)
+- `InjectableController` → solo il metodo di iniezione del service (1 metodo)
+
+Nessuna classe è costretta a implementare metodi che non usa.
+
+---
+
+## DIP — Dependency Inversion Principle
+
+I moduli ad alto livello dipendono da astrazioni, non da implementazioni concrete.
+
+```
+GameService      dipende da → IPlayerRepository     (interfaccia)
+BattleEngine     dipende da → CombatAction           (interfaccia)
+BattleEngine     dipende da → Combatant              (interfaccia)
+ArenaController  dipende da → MonsterGenerator       (interfaccia)
+```
+
+L'istanza concreta (`JsonPlayerRepository`, `BasicAttackAction`, `RandomMonsterGenerator`) viene creata al livello più alto possibile (`App.java` o `ArenaController`) e iniettata verso il basso.
+
+---
+
+## Design Pattern applicati
+
+### Strategy Pattern
+
+Applicato per le azioni di combattimento tramite l'interfaccia `CombatAction`. L'`ArenaController` decide quale strategia usare (attacco o cura) e la passa a `BattleEngine.executeAction()`, che la esegue senza conoscerne i dettagli.
+
+### Factory / Template Method (generazione mostri)
+
+`MonsterGenerator` è l'interfaccia factory. `RandomMonsterGenerator` è l'implementazione che usa i template caricati da `MonsterLoader` per costruire istanze di `Monster` con statistiche bilanciate.
+
+### Repository Pattern
+
+`IPlayerRepository` definisce il contratto di accesso ai dati. `JsonPlayerRepository` è l'implementazione su file JSON. Il `GameService` usa l'interfaccia: sostituire la persistenza con un database SQL richiederebbe solo una nuova implementazione dell'interfaccia, senza toccare alcun'altra classe.
+
+### View Caching (ottimizzazione UI)
+
+`SceneManager` mantiene una cache delle scene già caricate (`HashMap<String, Parent>`). Al primo accesso il file FXML viene parsato e il nodo radice viene memorizzato. Agli accessi successivi il nodo viene riutilizzato, eliminando overhead di I/O e prevenendo memory leak da caricamenti multipli dello stesso FXML.
+
+### Dependency Injection (ControllerFactory)
+
+Il `SceneManager` inietta `GameService` nei controller tramite `ControllerFactory` di JavaFX e l'interfaccia `InjectableController`. I controller non cercano il service in modo statico: lo ricevono passivamente, rimanendo testabili e disaccoppiati.
+
+### Record (Java 25)
+
+`TurnResult` è un Java `Record`: un tipo di dato immutabile, compatto e semanticamente chiaro per trasportare dati tra i livelli dell'applicazione senza classi boilerplate.
