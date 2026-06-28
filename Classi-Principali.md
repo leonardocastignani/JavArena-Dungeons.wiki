@@ -1,0 +1,173 @@
+# 🔍 Classi Principali
+
+Questa pagina descrive le responsabilità e l'API pubblica delle classi più importanti del progetto.
+
+---
+
+## `Combatant` (interfaccia)
+
+**Package:** `model`
+
+Definisce il contratto per qualsiasi entità che partecipa a una battaglia. Entrambe le classi `Player` e `Monster` la implementano, permettendo a `BattleEngine` e alle `CombatAction` di operare su un tipo astratto senza conoscere i dettagli concreti.
+
+```java
+public interface Combatant {
+    String getName();
+    int getCurrentHealth();
+    boolean isAlive();
+    int takeDamage(int rawDamage); // applica difesa e aggiorna HP
+    CharacterStats getStats();
+}
+```
+
+Grazie a questa interfaccia, aggiungere un nuovo tipo di combattente (es. un alleato NPC) non richiede modifiche al motore di combattimento.
+
+---
+
+## `CharacterStats`
+
+**Package:** `model`
+
+Encapsula le statistiche numeriche di un'entità (HP massimi, HP correnti, Attacco, Difesa) e ne centralizza la logica di modifica sicura. I valori sono garantiti coerenti:
+
+- `reduceHealth(amount)` → non scende mai sotto 0
+- `heal(amount)` → non supera mai `maxHealth`
+- `fullHeal()` → ripristino completo
+- `upgradeStats(hpBonus, atkBonus, defBonus)` → usato al level-up; invoca `fullHeal()` automaticamente
+
+---
+
+## `Player`
+
+**Package:** `model`
+
+Rappresenta l'eroe del giocatore. Implementa `Combatant` con logica di ricezione danni che sottrae la propria difesa al danno grezzo (`Math.max(MIN_DAMAGE, rawDamage - defense)`).
+
+Gestisce:
+- **Inventario:** pozioni (default 3, ripristinate al level-up)
+- **Progressione:** `gainXp(amount)` accumula XP e chiama `levelUp()` in un ciclo `while` per supportare salti multipli di livello
+- **Data di salvataggio:** `updateSaveDate()` aggiorna il campo `lastSaveDate` con data e ora formattata
+- **Identificazione:** ogni `Player` ha un UUID generato alla creazione per gestire salvataggi multipli
+
+I metodi `getCurrentHealth()` e `isAlive()` sono annotati con `@JsonIgnore` per evitare duplicazione nella serializzazione JSON (i dati sono già contenuti in `CharacterStats`).
+
+---
+
+## `Monster`
+
+**Package:** `model`
+
+Entità nemica generata proceduralmente. Immutabile nella struttura (nome e stats passati al costruttore), senza logica di IA: il comportamento di attacco viene deciso dall'`ArenaController` che applica sempre una `BasicAttackAction`.
+
+---
+
+## `BattleEngine`
+
+**Package:** `engine`
+
+Motore arbitrale della battaglia. Nella versione attuale è volutamente snello: non contiene più la logica di danno, critico o schivata (che è stata estratta nelle `CombatAction`). Le sue responsabilità sono:
+
+- Mantenere i riferimenti al `Player` e al `Monster` correnti
+- Esporre `executeAction(attacker, defender, action)` che delega completamente all'azione
+- Valutare la fine della battaglia (`isBattleOver()`)
+- Calcolare e assegnare le ricompense (`grantRewards()`) con il relativo log testuale
+
+Il costruttore accetta un `Random` iniettabile, il che rende `BattleEngine` testabile in modo deterministico (mocking).
+
+---
+
+## `TurnResult` (record)
+
+**Package:** `engine`
+
+DTO immutabile che rappresenta l'esito di un singolo turno. Usando un `Record` di Java 25, la classe è automaticamente `final`, con costruttore canonico, getter e `toString`.
+
+```java
+public record TurnResult(
+    String logMessage,
+    int damageDealt,
+    boolean isCritical,
+    boolean isDodge
+) {}
+```
+
+Il campo `logMessage` contiene il testo già formattato da mostrare nella UI. I flag `isCritical` e `isDodge` sono disponibili per future animazioni o effetti visivi senza modificare l'interfaccia.
+
+---
+
+## `CombatAction` (interfaccia) + implementazioni
+
+**Package:** `engine.action`
+
+Interfaccia del Strategy Pattern per le azioni di combattimento:
+
+```java
+public interface CombatAction {
+    TurnResult execute(Combatant attacker, Combatant defender, Random rng);
+}
+```
+
+**`BasicAttackAction`:** calcola la probabilità di schivata (roll ≤ 10) e di critico (roll > 90) usando il `Random` iniettato dall'engine. Il danno grezzo è l'attacco del mittente, ridotto dalla difesa del bersaglio via `takeDamage()`.
+
+**`HealAction`:** usa il pattern matching di Java 25 (`instanceof Player player`) per distinguere il tipo di attacker e invocare `player.usePotion()`. Se non applicabile restituisce un messaggio informativo.
+
+---
+
+## `MonsterLoader` e `RandomMonsterGenerator`
+
+**Package:** `engine` e `engine.generator`
+
+La generazione dei nemici è separata in due responsabilità distinte:
+
+**`MonsterLoader`** — responsabile esclusivamente dell'I/O: legge `monsters.json` dal classpath tramite Jackson e mantiene in memoria la lista di `MonsterTemplate` come collezione immutabile (`Collections.unmodifiableList`).
+
+**`RandomMonsterGenerator`** — implementa `MonsterGenerator` e contiene la logica di selezione e scaling. Usa la Stream API per filtrare i template compatibili col livello del giocatore, ordinarli per livello minimo decrescente e limitarsi ai 3 più appropriati (sliding window), da cui sceglie casualmente. Le statistiche vengono scalate con un moltiplicatore lineare basato sul livello.
+
+---
+
+## `GameService`
+
+**Package:** `service`
+
+Service Layer leggero che fa da unico punto di accesso per i controller. Non contiene logica di business propria: orchestra chiamate al repository e ne gestisce il ciclo di vita.
+
+```java
+public GameService(IPlayerRepository repository)  // DI via costruttore
+public List<Player> getAllSavedPlayers()
+public void saveProgress(Player player)
+public void deleteProgress(Player player)
+public void shutdown()                            // chiude il repository in modo sicuro
+```
+
+---
+
+## `JsonPlayerRepository`
+
+**Package:** `repository`
+
+Implementazione thread-safe di `IPlayerRepository`. Dettagli nella pagina [Persistenza e Concorrenza](Persistenza-e-Concorrenza).
+
+---
+
+## `SceneManager`
+
+**Package:** `util`
+
+Gestore centralizzato per la navigazione tra scene. Implementa View Caching e Dependency Injection automatica. Dettagli nella pagina [Architettura e Design](Architettura-e-Design).
+
+---
+
+## `GameConfig`
+
+**Package:** `util`
+
+Classe `final` con costruttore privato che centralizza tutte le costanti di bilanciamento del gioco come campi `public static final`. Elimina i "Magic Numbers" dalla logica e permette di modificare il bilanciamento in un solo posto.
+
+```java
+public static final int DODGE_THRESHOLD = 10;       // 10% schivata
+public static final int CRIT_THRESHOLD = 90;        // 10% critico
+public static final int CRIT_MULTIPLIER = 2;
+public static final double POTION_HEAL_PERCENTAGE = 0.30;
+public static final int LEVEL_UP_XP_MULTIPLIER = 50;
+// ... ecc.
+```
