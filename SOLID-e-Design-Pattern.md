@@ -13,11 +13,12 @@ Ogni classe ha una sola ragione per cambiare.
 | `CharacterStats` | Gestire e validare le statistiche numeriche di un'entità |
 | `MonsterLoader` | Caricare i template dei mostri da file (solo I/O) |
 | `RandomMonsterGenerator` | Decidere quale mostro generare e scalarne le statistiche |
+| `DefaultRewardCalculator` | Calcolare XP e gestire il level-up di fine battaglia |
 | `TurnResult` | Trasportare il risultato di un'azione (DTO immutabile) |
 | `GameConfig` | Centralizzare le costanti di bilanciamento |
 | `SceneManager` | Gestire la navigazione tra scene e l'iniezione delle dipendenze |
 
-**Refactoring applicato:** nella versione precedente, `MonsterFactory` univa caricamento dei template, scelta casuale e scaling delle statistiche. Dopo la revisione, questi compiti sono stati separati in `MonsterLoader` (I/O) e `RandomMonsterGenerator` (generazione), ciascuno con responsabilità chiara.
+**Refactoring applicato:** nella versione precedente, `MonsterFactory` univa caricamento dei template, scelta casuale e scaling delle statistiche. Dopo la revisione, questi compiti sono stati separati in `MonsterLoader` (I/O) e `RandomMonsterGenerator` (generazione), ciascuno con responsabilità chiara. Allo stesso modo, `BattleEngine` calcolava direttamente XP e level-up: questa responsabilità è stata estratta in `RewardCalculator`/`DefaultRewardCalculator`, riducendo ulteriormente l'ampiezza della classe.
 
 ---
 
@@ -52,6 +53,19 @@ public class BossMonsterGenerator implements MonsterGenerator {
 }
 ```
 
+### Calcolo delle ricompense (Strategy Pattern)
+
+Aggiungere una nuova formula di ricompensa (es. bonus boss, modalità difficile) non richiede modificare `BattleEngine`: basta implementare `RewardCalculator`.
+
+```java
+public class BossRewardCalculator implements RewardCalculator {
+    @Override
+    public String grantRewards(Player player, Monster defeatedMonster) {
+        // XP raddoppiato rispetto alla formula standard
+    }
+}
+```
+
 ---
 
 ## LSP — Liskov Substitution Principle
@@ -74,6 +88,7 @@ Le interfacce sono piccole e specifiche:
 - `Combatant` → solo i metodi necessari per partecipare a una battaglia (5 metodi)
 - `CombatAction` → solo il metodo `execute` (1 metodo)
 - `MonsterGenerator` → solo il metodo `generate` (1 metodo)
+- `RewardCalculator` → solo il metodo `grantRewards` (1 metodo)
 - `IPlayerRepository` → solo le operazioni CRUD necessarie (4 metodi)
 - `InjectableController` → solo il metodo di iniezione del service (1 metodo)
 
@@ -89,10 +104,11 @@ I moduli ad alto livello dipendono da astrazioni, non da implementazioni concret
 GameService      dipende da → IPlayerRepository     (interfaccia)
 BattleEngine     dipende da → CombatAction           (interfaccia)
 BattleEngine     dipende da → Combatant              (interfaccia)
+BattleEngine     dipende da → RewardCalculator       (interfaccia)
 ArenaController  dipende da → MonsterGenerator       (interfaccia)
 ```
 
-L'istanza concreta (`JsonPlayerRepository`, `BasicAttackAction`, `RandomMonsterGenerator`) viene creata al livello più alto possibile (`App.java` o `ArenaController`) e iniettata verso il basso.
+L'istanza concreta (`JsonPlayerRepository`, `BasicAttackAction`, `RandomMonsterGenerator`, `DefaultRewardCalculator`) viene creata al livello più alto possibile (`App.java` o `ArenaController`) e iniettata verso il basso.
 
 ---
 
@@ -100,7 +116,10 @@ L'istanza concreta (`JsonPlayerRepository`, `BasicAttackAction`, `RandomMonsterG
 
 ### Strategy Pattern
 
-Applicato per le azioni di combattimento tramite l'interfaccia `CombatAction`. L'`ArenaController` decide quale strategia usare (attacco o cura) e la passa a `BattleEngine.executeAction()`, che la esegue senza conoscerne i dettagli.
+Applicato in due punti distinti del motore di gioco:
+
+- **Azioni di combattimento** tramite l'interfaccia `CombatAction`. L'`ArenaController` decide quale strategia usare (attacco o cura) e la passa a `BattleEngine.executeAction()`, che la esegue senza conoscerne i dettagli.
+- **Calcolo delle ricompense** tramite l'interfaccia `RewardCalculator`, iniettata nel costruttore di `BattleEngine` e invocata da `grantRewards()` senza che il motore conosca la formula effettiva.
 
 ### Factory / Template Method (generazione mostri)
 
