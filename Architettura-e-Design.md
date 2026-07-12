@@ -40,7 +40,7 @@ Le dipendenze tra livelli fluiscono sempre **dall'alto verso il basso**, mai al 
 
 - I **Controller** dipendono dal `GameService` e dal `SceneManager`.
 - Il `GameService` dipende dall'interfaccia `IPlayerRepository`, non dall'implementazione concreta.
-- `BattleEngine` dipende dalle interfacce `Combatant` e `CombatAction`.
+- `BattleEngine` dipende dalle interfacce `Combatant`, `CombatAction` e `RewardCalculator`.
 - Il `MonsterLoader` è separato dal `RandomMonsterGenerator`: carica i dati, ma non decide come usarli.
 
 Questo garantisce che ogni livello possa essere sostituito o testato indipendentemente.
