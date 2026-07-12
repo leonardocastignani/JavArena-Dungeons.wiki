@@ -78,6 +78,36 @@ MonsterGenerator generator = new BossMonsterGenerator(MonsterLoader.getTemplates
 
 ---
 
+## Aggiungere una nuova strategia di calcolo ricompense
+
+Implementare `RewardCalculator` per creare formule di ricompensa alternative, senza modificare `BattleEngine`.
+
+**Esempio: ricompensa raddoppiata per i boss**
+
+```java
+public class BossRewardCalculator implements RewardCalculator {
+
+    private final RewardCalculator delegate = new DefaultRewardCalculator();
+
+    @Override
+    public String grantRewards(Player player, Monster defeatedMonster) {
+        // Applica la formula standard, poi raddoppia l'XP già assegnato
+        String baseLog = delegate.grantRewards(player, defeatedMonster);
+        player.gainXp(GameConfig.BASE_XP_REWARD); // bonus aggiuntivo
+        return baseLog + "\nBonus Boss: ricompensa raddoppiata!";
+    }
+}
+```
+
+In `ArenaController` (o dove viene istanziato `BattleEngine`) basterebbe passare la nuova strategia al costruttore completo:
+```java
+BattleEngine engine = new BattleEngine(player, monster, new Random(), new BossRewardCalculator());
+```
+
+Il resto del motore di combattimento non richiederebbe alcuna modifica.
+
+---
+
 ## Aggiungere nuovi tipi di mostri
 
 Il database dei nemici è esternalizzato in `monsters.json` nel classpath. Per aggiungere un nuovo mostro non serve modificare alcun codice Java: è sufficiente aggiungere un oggetto al file JSON.
@@ -152,6 +182,7 @@ public class AllyNPC implements Combatant {
 |-----------------|-----------------------------|---------------------|
 | Nuova azione (magia, difesa...) | `CombatAction` | Solo `ArenaController` (nuovo bottone + handler) |
 | Nuova strategia di generazione | `MonsterGenerator` | Solo `ArenaController` (quale generatore usare) |
+| Nuova strategia di ricompensa | `RewardCalculator` | Solo dove viene creato `BattleEngine` (iniezione nel costruttore) |
 | Nuovo tipo di mostro | *(solo JSON)* | Nessuna |
 | Nuovo tipo di persistenza | `IPlayerRepository` | Solo `App.java` (iniezione) |
 | Nuovo tipo di combattente | `Combatant` | Nessuna (BattleEngine già la supporta) |
