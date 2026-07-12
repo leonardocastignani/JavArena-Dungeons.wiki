@@ -65,14 +65,14 @@ Entità nemica generata proceduralmente. Immutabile nella struttura (nome e stat
 
 **Package:** `engine`
 
-Motore arbitrale della battaglia. Nella versione attuale è volutamente snello: non contiene più la logica di danno, critico o schivata (che è stata estratta nelle `CombatAction`). Le sue responsabilità sono:
+Motore arbitrale della battaglia. Nella versione attuale è volutamente snello: non contiene più la logica di danno, critico o schivata (estratta nelle `CombatAction`), né la logica di calcolo ricompense (estratta in `RewardCalculator`). Le sue responsabilità sono:
 
 - Mantenere i riferimenti al `Player` e al `Monster` correnti
 - Esporre `executeAction(attacker, defender, action)` che delega completamente all'azione
 - Valutare la fine della battaglia (`isBattleOver()`)
-- Calcolare e assegnare le ricompense (`grantRewards()`) con il relativo log testuale
+- Delegare il calcolo delle ricompense (`grantRewards()`) alla strategia `RewardCalculator` iniettata via costruttore
 
-Il costruttore accetta un `Random` iniettabile, il che rende `BattleEngine` testabile in modo deterministico (mocking).
+Il costruttore accetta un `Random` e un `RewardCalculator` iniettabili, il che rende `BattleEngine` testabile in modo deterministico (mocking) e permette di sostituire la formula di ricompensa senza modificarne il codice.
 
 ---
 
@@ -110,6 +110,24 @@ public interface CombatAction {
 **`BasicAttackAction`:** calcola la probabilità di schivata (roll ≤ 10) e di critico (roll > 90) usando il `Random` iniettato dall'engine. Il danno grezzo è l'attacco del mittente, ridotto dalla difesa del bersaglio via `takeDamage()`.
 
 **`HealAction`:** usa il pattern matching di Java 25 (`instanceof Player player`) per distinguere il tipo di attacker e invocare `player.usePotion()`. Se non applicabile restituisce un messaggio informativo.
+
+---
+
+## `RewardCalculator` (interfaccia) + `DefaultRewardCalculator`
+
+**Package:** `engine`
+
+Interfaccia del Strategy Pattern per il calcolo delle ricompense di fine battaglia, simmetrica a `CombatAction`:
+
+```java
+public interface RewardCalculator {
+    String grantRewards(Player player, Monster defeatedMonster);
+}
+```
+
+**`DefaultRewardCalculator`:** calcola l'XP come `GameConfig.BASE_XP_REWARD` più metà degli HP massimi del mostro sconfitto, invoca `player.gainXp(xpReward)` e produce un log testuale che include l'eventuale level up. È l'implementazione iniettata di default nel costruttore semplice di `BattleEngine`.
+
+Grazie a questa astrazione, formule di ricompensa alternative (es. bonus per i boss, modalità difficile) possono essere aggiunte senza modificare `BattleEngine`.
 
 ---
 
