@@ -4,11 +4,13 @@ Questa pagina contiene una dichiarazione dettagliata e trasparente di come gli s
 
 ---
 
-## Strumento utilizzato
+## Strumenti utilizzati
 
-**Gemini** (Google), usato con il ruolo simulato di *"Senior Developer / Code Reviewer"*.
+**Gemini** (Google), usato con il ruolo simulato di *"Senior Developer / Code Reviewer"* durante la fase di refactoring principale del progetto (punti 1-7 sotto).
 
-L'AI non è stata usata per generare il progetto da zero. È stata usata come strumento di apprendimento e revisione, sempre con comprensione attiva da parte del developer prima di integrare qualsiasi suggerimento.
+**Claude Code** (Anthropic), usato in una fase successiva di consolidamento pre-riconsegna, per un ulteriore refactoring mirato (`RewardCalculator`), la revisione sistematica dei JavaDoc su tutte le classi e la correzione di un piccolo bug residuo (punto 8 sotto).
+
+In entrambi i casi l'AI non è stata usata per generare il progetto da zero. È stata usata come strumento di apprendimento, revisione e refactoring assistito, sempre con comprensione attiva da parte del developer prima di integrare qualsiasi suggerimento o modifica.
 
 ---
 
@@ -84,6 +86,16 @@ L'AI non è stata usata per generare il progetto da zero. È stata usata come st
 
 ---
 
+### 8. Estrazione di `RewardCalculator` e consolidamento pre-riconsegna (Claude Code)
+
+**Problema:** dopo la seconda consegna, `BattleEngine` continuava a contenere direttamente la logica di calcolo delle ricompense di fine battaglia (XP e messaggistica di level-up) all'interno del metodo `grantRewards()`, una rigidità residua rispetto alla piena aderenza a SRP/OCP.
+
+**Intervento AI:** analisi del codice esistente e proposta di estrarre questa responsabilità in una nuova interfaccia `RewardCalculator`, simmetrica a `MonsterGenerator` già presente nel progetto, con un'implementazione di default (`DefaultRewardCalculator`) iniettata nel costruttore di `BattleEngine`. Suggerimento di rivedere sistematicamente tutti i JavaDoc del progetto per verificarne accuratezza e completezza rispetto allo stato attuale del codice, e di correggere un piccolo bug individuato in `App.main()` (gli argomenti da riga di comando non venivano inoltrati al runtime JavaFX tramite `launch(args)`).
+
+**Risultato personale:** valutata e approvata la proposta di design (scegliendo esplicitamente la versione con interfaccia invece di una classe concreta, per coerenza con lo Strategy Pattern già adottato altrove nel progetto). Rivisti i JavaDoc aggiornati su ogni classe prima di integrarli, verificata la compilazione del progetto dopo ogni modifica, e gestita autonomamente l'intera integrazione tramite feature branch, pull request e merge su GitHub, secondo lo stesso workflow già in uso nel resto dello sviluppo.
+
+---
+
 ## Codice direttamente scritto senza supporto AI
 
 - Tutta la struttura del dominio (`model/`): `Combatant`, `CharacterStats`, `Player`, `Monster`
@@ -98,10 +110,10 @@ L'AI non è stata usata per generare il progetto da zero. È stata usata come st
 
 ## Dichiarazione di integrità
 
-Tutto il codice prodotto a seguito dei suggerimenti AI è stato:
+Tutto il codice prodotto a seguito dei suggerimenti AI (sia di Gemini che di Claude Code) è stato:
 1. **Letto e compreso** prima dell'integrazione
 2. **Adattato** alle specifiche del progetto (nomi, package, logica)
-3. **Testato manualmente** per verificarne il corretto funzionamento
+3. **Testato/verificato** (compilazione e funzionamento manuale) prima del commit
 4. **Modificato** dove necessario (es. aggiunta di `Random rng` nell'interfaccia `CombatAction` per supportare il testing deterministico, non suggerita dall'AI)
 
-L'AI ha funzionato come un libro di testo interattivo, non come un generatore di codice.
+In entrambi i casi l'AI ha funzionato come un libro di testo interattivo e come supporto al refactoring, non come un generatore di codice autonomo: ogni decisione di design (quali astrazioni introdurre, quali file toccare, quando fare commit/merge) è rimasta del developer.
