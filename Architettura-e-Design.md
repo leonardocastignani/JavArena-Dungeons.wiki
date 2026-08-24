@@ -23,11 +23,11 @@ Il progetto adotta il pattern **Model-View-Controller (MVC)** in modo rigoroso, 
                          │ chiama metodi
 ┌────────────────────────▼────────────────────────────────┐
 │                    REPOSITORY                           │
-│      IPlayerRepository ← JsonPlayerRepository           │
+│    IPlayerRepository ← HibernatePlayerRepository        │
 └─────────────────────────────────────────────────────────┘
-                         │ I/O asincrono
+                         │ JPA/Hibernate (transazione singola)
                          ▼
-                  savegame.json (disco)
+              JavArenaDungeonsDB.mv.db (H2 embedded)
 ```
 
 I Controller **non accedono mai direttamente al Repository**: l'unico punto di accesso ai dati è il `GameService`, che garantisce il disaccoppiamento tra UI e persistenza.
@@ -42,6 +42,7 @@ Le dipendenze tra livelli fluiscono sempre **dall'alto verso il basso**, mai al 
 - Il `GameService` dipende dall'interfaccia `IPlayerRepository`, non dall'implementazione concreta.
 - `BattleEngine` dipende dalle interfacce `Combatant`, `CombatAction` e `RewardCalculator`.
 - Il `MonsterLoader` è separato dal `RandomMonsterGenerator`: carica i dati, ma non decide come usarli.
+- `ArenaController` delega la risoluzione dell'esito di fine battaglia a una catena di `BattleOutcomeHandler` (package `engine.outcome`), verso cui espone se stesso solo tramite l'interfaccia `BattleOutcomeView`.
 
 Questo garantisce che ogni livello possa essere sostituito o testato indipendentemente.
 
@@ -72,6 +73,6 @@ Questo approccio evita che i controller debbano ottenere il service in modo stat
 
 `App` estende `javafx.application.Application` e gestisce tre fasi:
 
-- **`init()`** — avvia in modo asincrono (`CompletableFuture.runAsync`) il precaricamento di `monsters.json` per evitare blocchi durante la visualizzazione della prima schermata. Inizializza `GameService`.
-- **`start()`** — configura il titolo dello Stage e carica la scena del menu principale.
-- **`stop()`** — invoca `gameService.shutdown()` per garantire il completamento dei salvataggi in coda prima della chiusura del processo (graceful shutdown).
+- **`init()`** - avvia in modo asincrono (`CompletableFuture.runAsync`) il precaricamento di `monsters.json` per evitare blocchi durante la visualizzazione della prima schermata. Inizializza `GameService`.
+- **`start()`** - configura il titolo dello Stage e carica la scena del menu principale.
+- **`stop()`** - invoca `gameService.shutdown()` per garantire il completamento dei salvataggi in coda prima della chiusura del processo (graceful shutdown).
