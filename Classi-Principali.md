@@ -45,11 +45,12 @@ Rappresenta l'eroe del giocatore. Implementa `Combatant` con logica di ricezione
 
 Gestisce:
 - **Inventario:** pozioni (default 3, ripristinate al level-up)
-- **Progressione:** `gainXp(amount)` accumula XP e chiama `levelUp()` in un ciclo `while` per supportare salti multipli di livello
+- **Progressione:** `gainXp(amount)` accumula XP e chiama `levelUp()` in un ciclo `while` per supportare salti multipli di livello, fermandosi a `GameConfig.VICTORY_LEVEL` e limitando l'XP oltre quella soglia
+- **Condizione di vittoria:** `hasWonGame()` verifica che il livello e l'XP abbiano raggiunto `GameConfig.VICTORY_LEVEL` a barra piena; `shouldShowVictoryScreen()` restituisce true solo la prima volta (finché `markVictorySeen()` non viene invocato), per mostrare la schermata celebrativa una tantum senza impedire di continuare a giocare con lo stesso eroe
 - **Data di salvataggio:** `updateSaveDate()` aggiorna il campo `lastSaveDate` con data e ora formattata
 - **Identificazione:** ogni `Player` ha un UUID generato alla creazione per gestire salvataggi multipli
 
-I metodi `getCurrentHealth()` e `isAlive()` sono annotati con `@JsonIgnore` per evitare duplicazione nella serializzazione JSON (i dati sono già contenuti in `CharacterStats`).
+Dalla migrazione a JPA/Hibernate (vedi [Persistenza e Concorrenza](Persistenza-e-Concorrenza)), la classe è annotata `@Entity` con `@Id` sul campo `id` e `@Embedded` sul campo `stats`; le annotazioni Jackson (`@JsonIgnore`) usate nella versione JSON sono state rimosse, perché `Player` non viene più serializzato direttamente.
 
 ---
 
@@ -137,9 +138,9 @@ Grazie a questa astrazione, formule di ricompensa alternative (es. bonus per i b
 
 La generazione dei nemici è separata in due responsabilità distinte:
 
-**`MonsterLoader`** — responsabile esclusivamente dell'I/O: legge `monsters.json` dal classpath tramite Jackson e mantiene in memoria la lista di `MonsterTemplate` come collezione immutabile (`Collections.unmodifiableList`).
+**`MonsterLoader`** - responsabile esclusivamente dell'I/O: legge `monsters.json` dal classpath tramite Jackson e mantiene in memoria la lista di `MonsterTemplate` come collezione immutabile (`Collections.unmodifiableList`).
 
-**`RandomMonsterGenerator`** — implementa `MonsterGenerator` e contiene la logica di selezione e scaling. Usa la Stream API per filtrare i template compatibili col livello del giocatore, ordinarli per livello minimo decrescente e limitarsi ai 3 più appropriati (sliding window), da cui sceglie casualmente. Le statistiche vengono scalate con un moltiplicatore lineare basato sul livello.
+**`RandomMonsterGenerator`** - implementa `MonsterGenerator` e contiene la logica di selezione e scaling. Usa la Stream API per filtrare i template compatibili col livello del giocatore, ordinarli per livello minimo decrescente e limitarsi ai 3 più appropriati (sliding window), da cui sceglie casualmente. Le statistiche vengono scalate con un moltiplicatore lineare basato sul livello.
 
 ---
 
@@ -159,11 +160,34 @@ public void shutdown()                            // chiude il repository in mod
 
 ---
 
-## `JsonPlayerRepository`
+## `HibernatePlayerRepository`
 
 **Package:** `repository`
 
-Implementazione thread-safe di `IPlayerRepository`. Dettagli nella pagina [Persistenza e Concorrenza](Persistenza-e-Concorrenza).
+Implementazione di `IPlayerRepository` su database H2 embedded, tramite JPA/Hibernate. A differenza della precedente `JsonPlayerRepository` (rimossa), non mantiene alcuna cache applicativa né delega le scritture a un thread separato: ogni operazione (`findAll`, `save`, `delete`) apre un `EntityManager` di breve durata ed esegue un'unica transazione. Dettagli nella pagina [Persistenza e Concorrenza](Persistenza-e-Concorrenza).
+
+---
+
+## `BattleOutcomeHandler` (interfaccia) + implementazioni
+
+**Package:** `engine.outcome`
+
+Strategy Pattern che risolve l'esito di fine battaglia, estratto da `ArenaController.endBattle()`:
+
+```java
+public interface BattleOutcomeHandler {
+    boolean appliesTo(BattleEngine engine);
+    void handle(BattleOutcomeContext context);
+}
+```
+
+`ArenaController` mantiene una lista ordinata di handler e applica il primo che risponde `true` ad `appliesTo(...)`:
+
+- **`DefeatOutcomeHandler`** - il giocatore è morto: elimina il salvataggio (permadeath) e naviga verso Game Over.
+- **`FinalVictoryOutcomeHandler`** - il giocatore ha appena raggiunto per la prima volta la vittoria di partita: marca il traguardo come visto, salva automaticamente e naviga verso la schermata di vittoria.
+- **`ContinueOutcomeHandler`** - caso di default: il giocatore ha vinto ma non in modo definitivo; abilita "Prossima Battaglia" e "Salva Partita".
+
+La comunicazione verso la UI passa dall'interfaccia `BattleOutcomeView` (implementata da `ArenaController`), non dal controller concreto: il package `engine` resta così privo di dipendenze da JavaFX, esattamente come già accade per `MonsterGenerator` e `RewardCalculator`. Le dipendenze necessarie a un handler (motore di battaglia, servizio, view) sono raggruppate nel record `BattleOutcomeContext`.
 
 ---
 
