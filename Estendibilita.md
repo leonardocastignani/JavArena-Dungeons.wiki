@@ -128,39 +128,76 @@ Al prossimo avvio, `MonsterLoader` caricherà automaticamente il nuovo template 
 
 ## Aggiungere un nuovo tipo di persistenza
 
-L'interfaccia `IPlayerRepository` permette di sostituire completamente il layer di persistenza. Ad esempio, per usare un database SQLite:
+L'interfaccia `IPlayerRepository` permette di sostituire completamente il layer di persistenza: è esattamente quello che è successo nella pratica, sostituendo la prima implementazione su file JSON (`JsonPlayerRepository`, rimossa) con `HibernatePlayerRepository` su database H2/JPA, senza toccare `GameService` né alcun controller (vedi [Persistenza e Concorrenza](Persistenza-e-Concorrenza)).
+
+Grazie a JPA, anche il cambio del motore di database sottostante non richiede una nuova implementazione dell'interfaccia: basta cambiare la persistence-unit in `META-INF/persistence.xml` (driver JDBC, URL, dialetto Hibernate) e la dipendenza Gradle corrispondente. Ad esempio, per passare a PostgreSQL:
+
+```xml
+<property name="jakarta.persistence.jdbc.driver" value="org.postgresql.Driver"/>
+<property name="jakarta.persistence.jdbc.url" value="jdbc:postgresql://localhost:5432/javarena"/>
+```
+
+`HibernatePlayerRepository` non cambierebbe di una riga: usa solo l'API standard di `EntityManager`, indipendente dal database concreto.
+
+Per un motore di persistenza radicalmente diverso (non relazionale, es. un file NoSQL o un servizio remoto), resta comunque disponibile la via "classica": implementare `IPlayerRepository` da zero.
 
 ```java
-public class SqlitePlayerRepository implements IPlayerRepository {
-
+public class RemotePlayerRepository implements IPlayerRepository {
     @Override
-    public List<Player> findAll() {
-        // query SQL
-    }
-
+    public List<Player> findAll() { /* chiamata HTTP/gRPC */ }
     @Override
-    public void save(Player player) {
-        // INSERT OR REPLACE
-    }
-
+    public void save(Player player) { /* ... */ }
     @Override
-    public void delete(Player player) {
-        // DELETE WHERE id = ?
-    }
-
+    public void delete(Player player) { /* ... */ }
     @Override
-    public void close() {
-        // chiudi connessione
-    }
+    public void close() { /* ... */ }
 }
 ```
 
 In `App.java` basterebbe cambiare:
 ```java
-this.gameService = new GameService(new SqlitePlayerRepository());
+this.gameService = new GameService(new RemotePlayerRepository());
 ```
 
 Il resto dell'applicazione non richiederebbe modifiche.
+
+---
+
+## Aggiungere una nuova regola di fine battaglia (esiti/fasi di gioco)
+
+La risoluzione dell'esito di una battaglia (sconfitta, vittoria di partita, prosecuzione) è delegata a una catena di strategie `BattleOutcomeHandler` (package `engine.outcome`), valutate in ordine da `ArenaController.endBattle()`. Aggiungere una nuova regola di progressione - un evento speciale, un traguardo intermedio, un bonus per un nemico raro - richiede solo una nuova classe, **senza modificare `ArenaController` né gli altri handler**.
+
+**Esempio: un messaggio speciale alla sconfitta del primo boss**
+
+```java
+public class BossDefeatedOutcomeHandler implements BattleOutcomeHandler {
+
+    @Override
+    public boolean appliesTo(BattleEngine engine) {
+        return engine.getPlayer().isAlive() && engine.getMonster().getName().startsWith("BOSS");
+    }
+
+    @Override
+    public void handle(BattleOutcomeContext context) {
+        context.view().logMessage("Il boss è caduto! Un nuovo potere si risveglia in te...");
+        context.view().enableContinuation("Salute rimanente: "
+                + context.engine().getPlayer().getCurrentHealth() + " HP.");
+    }
+}
+```
+
+Per attivarla basterebbe registrarla nella lista di `ArenaController`, prima di `ContinueOutcomeHandler` (che va sempre per ultima, essendo il fallback generico):
+
+```java
+private final List<BattleOutcomeHandler> outcomeHandlers = List.of(
+        new DefeatOutcomeHandler(),
+        new FinalVictoryOutcomeHandler(),
+        new BossDefeatedOutcomeHandler(),   // nuova regola, nessuna classe esistente modificata
+        new ContinueOutcomeHandler()
+);
+```
+
+La comunicazione verso la UI passa sempre dall'interfaccia `BattleOutcomeView`, così un handler non dipende mai da JavaFX direttamente: può essere testato passando un'implementazione finta (mock) dell'interfaccia, senza dover istanziare un vero `ArenaController`.
 
 ---
 
@@ -184,5 +221,7 @@ public class AllyNPC implements Combatant {
 | Nuova strategia di generazione | `MonsterGenerator` | Solo `ArenaController` (quale generatore usare) |
 | Nuova strategia di ricompensa | `RewardCalculator` | Solo dove viene creato `BattleEngine` (iniezione nel costruttore) |
 | Nuovo tipo di mostro | *(solo JSON)* | Nessuna |
-| Nuovo tipo di persistenza | `IPlayerRepository` | Solo `App.java` (iniezione) |
+| Nuovo motore di database (JPA) | *(solo `persistence.xml` + dipendenza)* | Nessuna |
+| Nuovo tipo di persistenza (non relazionale) | `IPlayerRepository` | Solo `App.java` (iniezione) |
+| Nuova regola di fine battaglia/progressione | `BattleOutcomeHandler` | Solo `ArenaController` (registrazione in lista) |
 | Nuovo tipo di combattente | `Combatant` | Nessuna (BattleEngine già la supporta) |
