@@ -1,172 +1,148 @@
-# 💾 Persistenza e Concorrenza
+# ⚙️ Principi SOLID e Design Pattern
 
-## Architettura del layer di persistenza
-
-Il sistema di salvataggio è basato su un database **H2 embedded** (`app/data/saves/JavArenaDungeonsDB.mv.db`), gestito tramite **JPA/Hibernate** e implementato in `HibernatePlayerRepository`, che implementa l'interfaccia `IPlayerRepository`.
-
-Questa è la seconda versione del layer di persistenza: la prima (documentata storicamente più sotto in questa pagina fino alla revisione) si basava su un file JSON con cache `ConcurrentHashMap` e scrittura asincrona. La revisione, richiesta dal Prof. Rossi, sostituisce quell'approccio con un database relazionale gestito da un ORM, per ottenere una garanzia strutturale - non solo convenzionale - di coerenza tra il dato persistito e l'oggetto `Player` in memoria.
-
-L'architettura attuale è progettata attorno a un solo obiettivo prioritario:
-
-1. **Coerenza transazionale** tra oggetto Java e riga sul database, garantita direttamente da JPA/Hibernate, senza alcuno stato duplicato (cache applicativa) da tenere sincronizzato manualmente.
+Questa pagina descrive come i principi SOLID e i principali Design Pattern vengono applicati nel progetto, con esempi concreti dal codice.
 
 ---
 
-## Perché nessuna cache applicativa e nessun I/O asincrono
+## SRP - Single Responsibility Principle
 
-A differenza della versione precedente (`JsonPlayerRepository`), `HibernatePlayerRepository` **non mantiene alcuna cache in memoria** e **non delega le scritture a un thread pool**. Ogni operazione apre un `EntityManager` di breve durata, esegue un'unica transazione e la chiude:
+Ogni classe ha una sola ragione per cambiare.
+
+| Classe | Responsabilità unica |
+|--------|---------------------|
+| `CharacterStats` | Gestire e validare le statistiche numeriche di un'entità |
+| `MonsterLoader` | Caricare i template dei mostri da file (solo I/O) |
+| `RandomMonsterGenerator` | Decidere quale mostro generare e scalarne le statistiche |
+| `DefaultRewardCalculator` | Calcolare XP e gestire il level-up di fine battaglia |
+| `TurnResult` | Trasportare il risultato di un'azione (DTO immutabile) |
+| `GameConfig` | Centralizzare le costanti di bilanciamento |
+| `SceneManager` | Gestire la navigazione tra scene e l'iniezione delle dipendenze |
+| `HibernatePlayerRepository` | Persistere/eliminare un `Player` su database, con transazioni JPA |
+| `DefeatOutcomeHandler` / `FinalVictoryOutcomeHandler` / `ContinueOutcomeHandler` | Applicare un solo, specifico esito di fine battaglia |
+
+**Refactoring applicato:** nella versione precedente, `MonsterFactory` univa caricamento dei template, scelta casuale e scaling delle statistiche. Dopo la revisione, questi compiti sono stati separati in `MonsterLoader` (I/O) e `RandomMonsterGenerator` (generazione), ciascuno con responsabilità chiara. Allo stesso modo, `BattleEngine` calcolava direttamente XP e level-up: questa responsabilità è stata estratta in `RewardCalculator`/`DefaultRewardCalculator`, riducendo ulteriormente l'ampiezza della classe. Più avanti, `ArenaController.endBattle()` decideva contemporaneamente l'esito della battaglia, l'aggiornamento della persistenza e la transizione di scena in un unico metodo: questa responsabilità è stata estratta nei `BattleOutcomeHandler`, uno per esito.
+
+---
+
+## OCP - Open/Closed Principle
+
+Il progetto è aperto all'estensione e chiuso alla modifica in due aree principali.
+
+### Azioni di combattimento (Strategy Pattern)
+
+Aggiungere una nuova azione (es. magia, difesa, abilità speciale) non richiede modificare né `BattleEngine` né `ArenaController`: basta creare una nuova classe che implementa `CombatAction`.
 
 ```java
-@Override
-public void save(Player player) {
-    EntityManager em = this.emf.createEntityManager();
-    try {
-        em.getTransaction().begin();
-        em.merge(player);
-        em.getTransaction().commit();
-    } catch (RuntimeException e) {
-        if (em.getTransaction().isActive()) em.getTransaction().rollback();
-        throw e;
-    } finally {
-        em.close();
+// Nuova azione senza toccare classi esistenti:
+public class MagicAttackAction implements CombatAction {
+    @Override
+    public TurnResult execute(Combatant attacker, Combatant defender, Random rng) {
+        // logica della magia...
     }
 }
 ```
 
-Questa scelta è deliberata, non un'omissione:
+### Generazione dei mostri (Strategy/Factory)
 
-- Su un database embedded locale, il costo di una singola transazione (upsert/delete di una riga) è dell'ordine dei millisecondi: l'overhead di un `ExecutorService` dedicato non sarebbe giustificato.
-- La garanzia di coerenza che il Prof. Rossi chiedeva nasce proprio dall'eliminare lo stato duplicato: nella versione JSON, cache e file su disco potevano - in teoria - divergere se un thread leggeva la cache prima che il flush asincrono fosse completato. Con JPA/Hibernate come unica fonte di verità, quella categoria di bug non può più presentarsi.
-
----
-
-## Mapping dell'entità `Player`
-
-`Player` è annotata `@Entity`, con `@Id` sul campo `id` (UUID assegnato nel costruttore, senza `@GeneratedValue`) e `@Embedded` sul campo `stats` (`CharacterStats`, a sua volta annotata `@Embeddable`):
+Aggiungere una nuova strategia di generazione (es. boss, difficoltà fissa, nemici di test) non richiede modificare `MonsterLoader` o il codice esistente: basta implementare `MonsterGenerator`.
 
 ```java
-@Entity
-public class Player implements Combatant {
-
-    @Id
-    private final String id;
-
-    @Embedded
-    private CharacterStats stats;
-
-    private int level;
-    private int xp;
-    private int potions;
-    private boolean victorySeen;
-    private String lastSaveDate;
-    // ...
-}
-```
-
-Hibernate, con `hibernate.hbm2ddl.auto=update`, crea automaticamente la tabella `Player` (con le colonne di `CharacterStats` "appiattite" nella stessa tabella, grazie a `@Embedded`) al primo avvio, e la aggiorna se lo schema cambia tra una versione e l'altra - senza bisogno di script di migrazione manuali per un progetto di queste dimensioni.
-
----
-
-## `persistence.xml`
-
-La persistence-unit `RpgPU` è configurata in `META-INF/persistence.xml`:
-
-```xml
-<persistence-unit name="RpgPU" transaction-type="RESOURCE_LOCAL">
-    <provider>org.hibernate.jpa.HibernatePersistenceProvider</provider>
-    <class>it.unicam.cs.mpgc.rpg125667.model.Player</class>
-    <properties>
-        <property name="jakarta.persistence.jdbc.driver" value="org.h2.Driver"/>
-        <property name="jakarta.persistence.jdbc.url" value="jdbc:h2:./data/saves/JavArenaDungeonsDB;AUTO_SERVER=TRUE"/>
-        <property name="jakarta.persistence.jdbc.user" value="sa"/>
-        <property name="jakarta.persistence.jdbc.password" value="sa"/>
-        <property name="hibernate.hbm2ddl.auto" value="update"/>
-        <property name="hibernate.show_sql" value="false"/>
-    </properties>
-</persistence-unit>
-```
-
-`AUTO_SERVER=TRUE` abilita una modalità server interna di H2 che permette a un secondo processo (es. la H2 Console per ispezionare il database, o DBeaver con un driver aggiornato) di collegarsi allo stesso file mentre l'applicazione è in esecuzione, senza conflitti di lock.
-
-Il `hibernate.dialect` non viene specificato esplicitamente: Hibernate 6 lo rileva automaticamente dal driver JDBC (`H2Dialect`), evitando un warning di deprecazione (`HHH90000025`) generato dalle versioni precedenti di questa configurazione.
-
----
-
-## Graceful Shutdown
-
-Quando l'applicazione viene chiusa, `App.stop()` chiama `gameService.shutdown()`, che propaga la chiamata fino al repository:
-
-```java
-@Override
-public void close() {
-    log.info("Avvio spegnimento del layer di persistenza...");
-    this.emf.close();
-    log.info("Connessione al database chiusa correttamente.");
-}
-```
-
-Chiudere la `EntityManagerFactory` rilascia in modo pulito il connection pool e il file del database, senza bisogno di gestire timeout su un executor come nella versione precedente.
-
----
-
-## Salvataggio manuale e scelta dell'utente
-
-Il salvataggio resta **esplicitamente manuale**, una scelta di design mantenuta dalla revisione precedente e non toccata da questa migrazione:
-
-- Il pulsante "Salva Partita" è visibile nell'arena solo dopo la vittoria di una battaglia; il giocatore decide se e quando salvare.
-- Il campo `lastSaveDate` registra data e ora nel formato `dd/MM/yyyy HH:mm`, mostrato nella lista dei salvataggi per distinguere eroi omonimi o lo stesso eroe in momenti diversi.
-- Ogni `Player` ha un `id` UUID assegnato alla creazione, usato come chiave primaria: gli aggiornamenti passano per `em.merge(player)` (semantica di upsert corretta perché l'id è già assegnato), non per un confronto sul nome.
-
----
-
-## Permadeath: cancellazione reale dal database
-
-Alla morte del giocatore, `DefeatOutcomeHandler` invoca `service.deleteProgress(player)`, che delega a:
-
-```java
-@Override
-public void delete(Player player) {
-    EntityManager em = this.emf.createEntityManager();
-    try {
-        em.getTransaction().begin();
-        Player managed = em.find(Player.class, player.getId());
-        if (managed != null) em.remove(managed);
-        em.getTransaction().commit();
-    } catch (RuntimeException e) {
-        if (em.getTransaction().isActive()) em.getTransaction().rollback();
-        throw e;
-    } finally {
-        em.close();
+public class BossMonsterGenerator implements MonsterGenerator {
+    @Override
+    public Monster generate(int playerLevel) {
+        // genera sempre un boss rinforzato
     }
 }
 ```
 
-La riga viene eliminata dal database in un'unica transazione: non esiste alcuna finestra in cui il salvataggio esiste ancora in cache ma non più su disco (o viceversa), a differenza del modello JSON dove cache e file potevano restare temporaneamente disallineati durante il flush asincrono.
+### Calcolo delle ricompense (Strategy Pattern)
+
+Aggiungere una nuova formula di ricompensa (es. bonus boss, modalità difficile) non richiede modificare `BattleEngine`: basta implementare `RewardCalculator`.
+
+```java
+public class BossRewardCalculator implements RewardCalculator {
+    @Override
+    public String grantRewards(Player player, Monster defeatedMonster) {
+        // XP raddoppiato rispetto alla formula standard
+    }
+}
+```
 
 ---
 
-## Flusso completo di un salvataggio
+## LSP - Liskov Substitution Principle
 
-```
-Utente clicca "Salva Partita"
-         │
-         ▼
-ArenaController.onManualSaveClick()
-         │  chiama
-         ▼
-player.updateSaveDate()        → aggiorna lastSaveDate
-         │
-         ▼
-gameService.saveProgress(player)
-         │  delega a
-         ▼
-HibernatePlayerRepository.save(player)
-         │
-         ▼
-EntityManager: begin() → em.merge(player) → commit() → close()
-         │
-         ▼
-Riga Player aggiornata (UPDATE) o creata (INSERT) nel file .mv.db ✓
+`Player` e `Monster` implementano entrambi `Combatant`. `BattleEngine` e le `CombatAction` operano esclusivamente sul tipo `Combatant`: possono ricevere indifferentemente un `Player` o un `Monster` e il comportamento atteso (calcolo danni, verifica vita) è corretto in entrambi i casi.
+
+```java
+// BattleEngine non sa se sta processando un Player o un Monster:
+public TurnResult executeAction(Combatant attacker, Combatant defender, CombatAction action) {
+    return action.execute(attacker, defender, this.random);
+}
 ```
 
-Non esistono più due fasi separate (cache sincrona + flush asincrono): l'intera operazione è una singola transazione JPA, atomica per costruzione.
+---
+
+## ISP - Interface Segregation Principle
+
+Le interfacce sono piccole e specifiche:
+
+- `Combatant` → solo i metodi necessari per partecipare a una battaglia (5 metodi)
+- `CombatAction` → solo il metodo `execute` (1 metodo)
+- `MonsterGenerator` → solo il metodo `generate` (1 metodo)
+- `RewardCalculator` → solo il metodo `grantRewards` (1 metodo)
+- `IPlayerRepository` → solo le operazioni CRUD necessarie (4 metodi)
+- `InjectableController` → solo il metodo di iniezione del service (1 metodo)
+
+Nessuna classe è costretta a implementare metodi che non usa.
+
+---
+
+## DIP - Dependency Inversion Principle
+
+I moduli ad alto livello dipendono da astrazioni, non da implementazioni concrete.
+
+```
+GameService      dipende da → IPlayerRepository     (interfaccia)
+BattleEngine     dipende da → CombatAction           (interfaccia)
+BattleEngine     dipende da → Combatant              (interfaccia)
+BattleEngine     dipende da → RewardCalculator       (interfaccia)
+ArenaController  dipende da → MonsterGenerator       (interfaccia)
+BattleOutcomeHandler dipende da → BattleOutcomeView  (interfaccia)
+```
+
+L'istanza concreta (`HibernatePlayerRepository`, `BasicAttackAction`, `RandomMonsterGenerator`, `DefaultRewardCalculator`) viene creata al livello più alto possibile (`App.java` o `ArenaController`) e iniettata verso il basso.
+
+L'ultima riga merita una nota a parte: i `BattleOutcomeHandler` (package `engine`) devono comunicare un esito alla UI (log, cambio scena), ma non possono dipendere da JavaFX senza violare la separazione tra motore di gioco e presentazione. L'interfaccia `BattleOutcomeView` inverte questa dipendenza: è `ArenaController` (livello UI) a implementarla, mentre gli handler (livello logica) dipendono solo dal contratto astratto.
+
+---
+
+## Design Pattern applicati
+
+### Strategy Pattern
+
+Applicato in tre punti distinti del motore di gioco:
+
+- **Azioni di combattimento** tramite l'interfaccia `CombatAction`. L'`ArenaController` decide quale strategia usare (attacco o cura) e la passa a `BattleEngine.executeAction()`, che la esegue senza conoscerne i dettagli.
+- **Calcolo delle ricompense** tramite l'interfaccia `RewardCalculator`, iniettata nel costruttore di `BattleEngine` e invocata da `grantRewards()` senza che il motore conosca la formula effettiva.
+- **Esiti di fine battaglia** tramite l'interfaccia `BattleOutcomeHandler` (package `engine.outcome`): sconfitta, vittoria di partita e prosecuzione sono ciascuna una classe dedicata, valutate in ordine da `ArenaController.endBattle()`. Una nuova regola di progressione (es. un evento speciale) si aggiunge scrivendo una nuova classe e registrandola nella lista, senza toccare il controller né le altre strategie. Vedi [Estendibilità](Estendibilita) per un esempio completo.
+
+### Factory / Template Method (generazione mostri)
+
+`MonsterGenerator` è l'interfaccia factory. `RandomMonsterGenerator` è l'implementazione che usa i template caricati da `MonsterLoader` per costruire istanze di `Monster` con statistiche bilanciate.
+
+### Repository Pattern
+
+`IPlayerRepository` definisce il contratto di accesso ai dati. `HibernatePlayerRepository` è l'implementazione su database H2 embedded tramite JPA/Hibernate (la precedente `JsonPlayerRepository`, su file, è stata rimossa nella revisione della persistenza). Il `GameService` usa solo l'interfaccia: il cambio di implementazione non ha richiesto modifiche ad alcun'altra classe, a riprova che l'astrazione era corretta fin dall'inizio.
+
+### View Caching (ottimizzazione UI)
+
+`SceneManager` mantiene una cache delle scene già caricate (`HashMap<String, Parent>`). Al primo accesso il file FXML viene parsato e il nodo radice viene memorizzato. Agli accessi successivi il nodo viene riutilizzato, eliminando overhead di I/O e prevenendo memory leak da caricamenti multipli dello stesso FXML.
+
+### Dependency Injection (ControllerFactory)
+
+Il `SceneManager` inietta `GameService` nei controller tramite `ControllerFactory` di JavaFX e l'interfaccia `InjectableController`. I controller non cercano il service in modo statico: lo ricevono passivamente, rimanendo testabili e disaccoppiati.
+
+### Record (Java 25)
+
+`TurnResult` è un Java `Record`: un tipo di dato immutabile, compatto e semanticamente chiaro per trasportare dati tra i livelli dell'applicazione senza classi boilerplate.
