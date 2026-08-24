@@ -4,7 +4,7 @@ Questa pagina descrive come i principi SOLID e i principali Design Pattern vengo
 
 ---
 
-## SRP — Single Responsibility Principle
+## SRP - Single Responsibility Principle
 
 Ogni classe ha una sola ragione per cambiare.
 
@@ -22,7 +22,7 @@ Ogni classe ha una sola ragione per cambiare.
 
 ---
 
-## OCP — Open/Closed Principle
+## OCP - Open/Closed Principle
 
 Il progetto è aperto all'estensione e chiuso alla modifica in due aree principali.
 
@@ -68,7 +68,7 @@ public class BossRewardCalculator implements RewardCalculator {
 
 ---
 
-## LSP — Liskov Substitution Principle
+## LSP - Liskov Substitution Principle
 
 `Player` e `Monster` implementano entrambi `Combatant`. `BattleEngine` e le `CombatAction` operano esclusivamente sul tipo `Combatant`: possono ricevere indifferentemente un `Player` o un `Monster` e il comportamento atteso (calcolo danni, verifica vita) è corretto in entrambi i casi.
 
@@ -81,7 +81,7 @@ public TurnResult executeAction(Combatant attacker, Combatant defender, CombatAc
 
 ---
 
-## ISP — Interface Segregation Principle
+## ISP - Interface Segregation Principle
 
 Le interfacce sono piccole e specifiche:
 
@@ -96,7 +96,7 @@ Nessuna classe è costretta a implementare metodi che non usa.
 
 ---
 
-## DIP — Dependency Inversion Principle
+## DIP - Dependency Inversion Principle
 
 I moduli ad alto livello dipendono da astrazioni, non da implementazioni concrete.
 
