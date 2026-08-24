@@ -6,9 +6,9 @@ Questa pagina contiene una dichiarazione dettagliata e trasparente di come gli s
 
 ## Strumenti utilizzati
 
-**Gemini** (Google), usato con il ruolo simulato di *"Senior Developer / Code Reviewer"* durante la fase di refactoring principale del progetto (punti 1-7 sotto).
+**Gemini** (Google), usato con il ruolo simulato di *"Senior Developer / Code Reviewer"* durante la fase di refactoring principale del progetto.
 
-**Claude Code** (Anthropic), usato in una fase successiva di consolidamento pre-riconsegna, per un ulteriore refactoring mirato (`RewardCalculator`), la revisione sistematica dei JavaDoc su tutte le classi e la correzione di un piccolo bug residuo (punto 8 sotto).
+**Claude Code** (Anthropic), usato in una fase successiva di consolidamento pre-riconsegna, per un ulteriore refactoring mirato (`RewardCalculator`), la revisione sistematica dei JavaDoc su tutte le classi, la correzione di un piccolo bug residuo e - dopo aver ricevuto via email dai Professori Fornari e Rossi la revisione sulla versione precedente del progetto - per l'intera correzione delle criticità emerse: continuità di partita, condizione di vittoria, migrazione della persistenza a H2/JPA-Hibernate ed estendibilità delle regole di fine battaglia.
 
 In entrambi i casi l'AI non è stata usata per generare il progetto da zero. È stata usata come strumento di apprendimento, revisione e refactoring assistito, sempre con comprensione attiva da parte del developer prima di integrare qualsiasi suggerimento o modifica.
 
@@ -93,6 +93,46 @@ In entrambi i casi l'AI non è stata usata per generare il progetto da zero. È 
 **Intervento AI:** analisi del codice esistente e proposta di estrarre questa responsabilità in una nuova interfaccia `RewardCalculator`, simmetrica a `MonsterGenerator` già presente nel progetto, con un'implementazione di default (`DefaultRewardCalculator`) iniettata nel costruttore di `BattleEngine`. Suggerimento di rivedere sistematicamente tutti i JavaDoc del progetto per verificarne accuratezza e completezza rispetto allo stato attuale del codice, e di correggere un piccolo bug individuato in `App.main()` (gli argomenti da riga di comando non venivano inoltrati al runtime JavaFX tramite `launch(args)`).
 
 **Risultato personale:** valutata e approvata la proposta di design (scegliendo esplicitamente la versione con interfaccia invece di una classe concreta, per coerenza con lo Strategy Pattern già adottato altrove nel progetto). Rivisti i JavaDoc aggiornati su ogni classe prima di integrarli, verificata la compilazione del progetto dopo ogni modifica, e gestita autonomamente l'intera integrazione tramite feature branch, pull request e merge su GitHub, secondo lo stesso workflow già in uso nel resto dello sviluppo.
+
+---
+
+### 9. Continuità di partita dopo una vittoria
+
+**Problema:** dopo aver vinto uno scontro, l'unico modo per continuare a giocare era tornare al menu, salvare e ricaricare l'eroe da `LoadGameController`. Il Prof. Fornari ha segnalato che questo suggeriva un errore di responsabilità: la gestione dello stato di avanzamento non doveva dipendere dal meccanismo di persistenza.
+
+**Intervento AI:** analisi di `ArenaController` e identificazione del punto preciso: il `Player` aggiornato esisteva già in memoria (`engine.getPlayer()`), ma non veniva mai riutilizzato direttamente per iniziare una nuova battaglia. Proposta di un pulsante "Prossima Battaglia" che richiama `initData()` passando l'istanza di `Player` già in memoria, lasciando il salvataggio come azione indipendente e facoltativa. Individuato e corretto in questo contesto anche un bug cosmetico latente: lo stile "vittoria" applicato ai label non veniva mai rimosso, invisibile finché si tornava sempre al menu (e quindi la scena veniva ricreata), ma evidente una volta introdotta la scena cache-friendly di `SceneManager`.
+
+**Risultato personale:** approvato il design dopo pianificazione dettagliata (modalità Plan). Deciso autonomamente, dopo un primo test, di nascondere "Salva Partita"/"Prossima Battaglia" durante il combattimento attivo per limiti di spazio nella finestra, lasciando invece sempre visibile "Torna alla Home".
+
+---
+
+### 10. Condizione di vittoria di partita
+
+**Problema:** `GameConfig.VICTORY_LEVEL` era definita ma non controllata da nessuna parte: non esisteva una vera condizione di fine gioco, altro punto segnalato da Fornari come regola di progressione non esplicitata.
+
+**Intervento AI:** proposta di un metodo dedicato `Player.hasWonGame()` che incapsula la regola, e di una schermata di vittoria (`GameWonController`/`game-won.fxml`) analoga a `GameOverController`, raggiunta da `ArenaController` quando la condizione si verifica per la prima volta.
+
+**Risultato personale:** discussa e affinata la regola in tre iterazioni successive: soglia di livello (5, poi 10, poi di nuovo 5, dopo aver verificato empiricamente la difficoltà di progressione), comportamento (da "fine partita" a "traguardo una tantum, eroe riutilizzabile"), e condizione esatta di attivazione (raggiungimento del livello massimo con barra XP piena, non il semplice ingresso nel livello). Verificato l'intero flusso in gioco fino al trigger reale.
+
+---
+
+### 11. Migrazione della persistenza a H2/JPA-Hibernate
+
+**Problema:** la critica di valutazione più pesante, del Prof. Rossi: la persistenza su JSON con cache `ConcurrentHashMap` funzionava correttamente ma non offriva una garanzia strutturale di coerenza tra dato persistito e oggetto in memoria - solo una disciplina applicativa.
+
+**Intervento AI:** pianificazione dettagliata (modalità Plan) della migrazione a un database H2 embedded gestito da JPA/Hibernate, con implementazione di `HibernatePlayerRepository` priva di cache manuale e di executor asincrono (scelta motivata: la garanzia di coerenza nasce proprio dall'eliminare lo stato duplicato), annotazione dell'entità `Player`/`CharacterStats` (`@Entity`, `@Id`, `@Embedded`), rimozione di `JsonPlayerRepository` e del relativo file di salvataggio. Diagnosticati e risolti anche una serie di problemi emersi durante il testing manuale: un mismatch di versione H2 nel log dovuto a un file creato da una versione precedente della dipendenza (risolto rigenerando il database), l'impossibilità di ispezionare il database con DBeaver per un driver H2 obsoleto nel client (chiarito come problema del tool esterno, non del progetto, con soluzione alternativa via H2 Console), e un `logback.xml` collocato per errore in un percorso del classpath da cui Logback non lo carica mai - causa reale della verbosità eccessiva dei log, non il livello configurato (che era già corretto).
+
+**Risultato personale:** verificato end-to-end il comportamento transazionale (INSERT/UPDATE/DELETE) su più sessioni di gioco reali, incrociando i log con i calcoli attesi di XP/livello. Deciso di includere nel repository un database H2 già pre-popolato con due eroi di esempio (uno a metà progressione, uno che ha già raggiunto la vittoria), per rendere il progetto immediatamente esplorabile in sede d'esame.
+
+---
+
+### 12. Estrazione di `BattleOutcomeHandler` per l'estendibilità delle regole di fine battaglia
+
+**Problema:** ultima criticità di Fornari rimasta aperta dopo le correzioni precedenti: l'estendibilità del progetto, in particolare l'osservazione che nuove fasi/regole di gioco dovrebbero richiedere solo nuove classi, non la modifica di classi centrali. Nel codice, `ArenaController.endBattle()` decideva contemporaneamente, in un unico metodo, sconfitta, vittoria di partita e prosecuzione.
+
+**Intervento AI:** analisi del metodo e proposta di uno Strategy Pattern (`BattleOutcomeHandler`, package `engine.outcome`) con una catena di implementazioni valutate in ordine, disaccoppiata dalla UI tramite l'interfaccia `BattleOutcomeView` (implementata da `ArenaController`), per mantenere il package `engine` privo di dipendenze da JavaFX - coerentemente con `MonsterGenerator` e `RewardCalculator` già presenti.
+
+**Risultato personale:** approvato il design e testato in gioco su più esiti (vittoria normale con level-up, salvataggio manuale, vittoria di partita). Durante il test è emerso un bug indipendente e preesistente: la schermata di creazione personaggio, cachata da `SceneManager`, manteneva nome e statistiche dell'eroe creato in precedenza al rientro sulla stessa schermata. Diagnosticato come mancanza dello stesso pattern di reset già usato per `LoadGameController.refreshData()`, e corretto allo stesso modo (`CharacterCreationController.resetForm()`, richiamato da `MainMenuController`).
 
 ---
 
