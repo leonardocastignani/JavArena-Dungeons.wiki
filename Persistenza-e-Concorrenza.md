@@ -2,70 +2,93 @@
 
 ## Architettura del layer di persistenza
 
-Il sistema di salvataggio è basato su un singolo file JSON (`data/saves/savegame.json`) e implementato in `JsonPlayerRepository`, che implementa l'interfaccia `IPlayerRepository`.
+Il sistema di salvataggio è basato su un database **H2 embedded** (`app/data/saves/JavArenaDungeonsDB.mv.db`), gestito tramite **JPA/Hibernate** e implementato in `HibernatePlayerRepository`, che implementa l'interfaccia `IPlayerRepository`.
 
-L'architettura è progettata attorno a tre obiettivi:
-1. **Velocità di accesso in lettura** (tramite cache in memoria)
-2. **Thread-safety** (tramite strutture dati concorrenti)
-3. **Integrità del file** (tramite scrittura atomica)
+Questa è la seconda versione del layer di persistenza: la prima (documentata storicamente più sotto in questa pagina fino alla revisione) si basava su un file JSON con cache `ConcurrentHashMap` e scrittura asincrona. La revisione, richiesta dal Prof. Rossi, sostituisce quell'approccio con un database relazionale gestito da un ORM, per ottenere una garanzia strutturale - non solo convenzionale - di coerenza tra il dato persistito e l'oggetto `Player` in memoria.
 
----
+L'architettura attuale è progettata attorno a un solo obiettivo prioritario:
 
-## Cache in memoria con `ConcurrentHashMap`
-
-All'avvio, `JsonPlayerRepository` legge il file JSON e popola una `ConcurrentHashMap<String, Player>` dove la chiave è l'UUID univoco del giocatore:
-
-```java
-private final Map<String, Player> cachedPlayers = new ConcurrentHashMap<>();
-```
-
-Tutte le operazioni di lettura (`findAll()`) e scrittura (`save()`, `delete()`) aggiornano prima la cache e poi pianificano la persistenza su disco in modo asincrono.
-
-`ConcurrentHashMap` è stato scelto perché:
-- Garantisce operazioni atomiche (`put`, `remove`) senza blocchi espliciti
-- Permette letture concorrenti senza lock (partizionamento interno)
-- Previene **Race Condition** in caso di accessi multipli da thread diversi
+1. **Coerenza transazionale** tra oggetto Java e riga sul database, garantita direttamente da JPA/Hibernate, senza alcuno stato duplicato (cache applicativa) da tenere sincronizzato manualmente.
 
 ---
 
-## I/O asincrono con `ExecutorService`
+## Perché nessuna cache applicativa e nessun I/O asincrono
 
-La scrittura su disco avviene su un thread separato, mantenendo fluida la UI:
-
-```java
-private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
-```
-
-Ogni volta che un dato cambia, viene inviato un task alla coda dell'executor:
+A differenza della versione precedente (`JsonPlayerRepository`), `HibernatePlayerRepository` **non mantiene alcuna cache in memoria** e **non delega le scritture a un thread pool**. Ogni operazione apre un `EntityManager` di breve durata, esegue un'unica transazione e la chiude:
 
 ```java
-private void flushAsync(List<Player> snapshot) {
-    ioExecutor.submit(() -> {
-        // scrittura atomica su disco
-    });
+@Override
+public void save(Player player) {
+    EntityManager em = this.emf.createEntityManager();
+    try {
+        em.getTransaction().begin();
+        em.merge(player);
+        em.getTransaction().commit();
+    } catch (RuntimeException e) {
+        if (em.getTransaction().isActive()) em.getTransaction().rollback();
+        throw e;
+    } finally {
+        em.close();
+    }
 }
 ```
 
-Usando un `SingleThreadExecutor`, i task di scrittura vengono serializzati automaticamente: non si verificano scritture concorrenti sullo stesso file.
+Questa scelta è deliberata, non un'omissione:
+
+- Su un database embedded locale, il costo di una singola transazione (upsert/delete di una riga) è dell'ordine dei millisecondi: l'overhead di un `ExecutorService` dedicato non sarebbe giustificato.
+- La garanzia di coerenza che il Prof. Rossi chiedeva nasce proprio dall'eliminare lo stato duplicato: nella versione JSON, cache e file su disco potevano - in teoria - divergere se un thread leggeva la cache prima che il flush asincrono fosse completato. Con JPA/Hibernate come unica fonte di verità, quella categoria di bug non può più presentarsi.
 
 ---
 
-## Scrittura atomica (prevenzione corruzione file)
+## Mapping dell'entità `Player`
 
-La scrittura del file avviene in due fasi per prevenire file corrotti in caso di crash o interruzione:
+`Player` è annotata `@Entity`, con `@Id` sul campo `id` (UUID assegnato nel costruttore, senza `@GeneratedValue`) e `@Embedded` sul campo `stats` (`CharacterStats`, a sua volta annotata `@Embeddable`):
 
 ```java
-File tempFile = new File(saveFile.getAbsolutePath() + ".tmp");
-mapper.writerWithDefaultPrettyPrinter().writeValue(tempFile, snapshot);
-Files.move(tempFile.toPath(), saveFile.toPath(),
-    StandardCopyOption.REPLACE_EXISTING,
-    StandardCopyOption.ATOMIC_MOVE);
+@Entity
+public class Player implements Combatant {
+
+    @Id
+    private final String id;
+
+    @Embedded
+    private CharacterStats stats;
+
+    private int level;
+    private int xp;
+    private int potions;
+    private boolean victorySeen;
+    private String lastSaveDate;
+    // ...
+}
 ```
 
-1. Il JSON viene scritto su un file temporaneo (`savegame.json.tmp`)
-2. Solo se la scrittura è andata a buon fine, il file temporaneo **sostituisce atomicamente** quello definitivo
+Hibernate, con `hibernate.hbm2ddl.auto=update`, crea automaticamente la tabella `Player` (con le colonne di `CharacterStats` "appiattite" nella stessa tabella, grazie a `@Embedded`) al primo avvio, e la aggiorna se lo schema cambia tra una versione e l'altra - senza bisogno di script di migrazione manuali per un progetto di queste dimensioni.
 
-In questo modo, il file `savegame.json` non viene mai lasciato in uno stato parzialmente scritto.
+---
+
+## `persistence.xml`
+
+La persistence-unit `RpgPU` è configurata in `META-INF/persistence.xml`:
+
+```xml
+<persistence-unit name="RpgPU" transaction-type="RESOURCE_LOCAL">
+    <provider>org.hibernate.jpa.HibernatePersistenceProvider</provider>
+    <class>it.unicam.cs.mpgc.rpg125667.model.Player</class>
+    <properties>
+        <property name="jakarta.persistence.jdbc.driver" value="org.h2.Driver"/>
+        <property name="jakarta.persistence.jdbc.url" value="jdbc:h2:./data/saves/JavArenaDungeonsDB;AUTO_SERVER=TRUE"/>
+        <property name="jakarta.persistence.jdbc.user" value="sa"/>
+        <property name="jakarta.persistence.jdbc.password" value="sa"/>
+        <property name="hibernate.hbm2ddl.auto" value="update"/>
+        <property name="hibernate.show_sql" value="false"/>
+    </properties>
+</persistence-unit>
+```
+
+`AUTO_SERVER=TRUE` abilita una modalità server interna di H2 che permette a un secondo processo (es. la H2 Console per ispezionare il database, o DBeaver con un driver aggiornato) di collegarsi allo stesso file mentre l'applicazione è in esecuzione, senza conflitti di lock.
+
+Il `hibernate.dialect` non viene specificato esplicitamente: Hibernate 6 lo rileva automaticamente dal driver JDBC (`H2Dialect`), evitando un warning di deprecazione (`HHH90000025`) generato dalle versioni precedenti di questa configurazione.
 
 ---
 
@@ -76,49 +99,49 @@ Quando l'applicazione viene chiusa, `App.stop()` chiama `gameService.shutdown()`
 ```java
 @Override
 public void close() {
-    ioExecutor.shutdown();
-    if (!ioExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
-        ioExecutor.shutdownNow(); // forza se supera 5s
-    }
+    log.info("Avvio spegnimento del layer di persistenza...");
+    this.emf.close();
+    log.info("Connessione al database chiusa correttamente.");
 }
 ```
 
-Questo garantisce che eventuali salvataggi in coda vengano completati prima che il processo Java termini, evitando la perdita di dati.
-
----
-
-## Formato JSON del salvataggio
-
-Il file `savegame.json` contiene un array di oggetti `Player` serializzati da Jackson. Ogni oggetto include tutte le statistiche, il livello, l'XP, le pozioni e la data dell'ultimo salvataggio.
-
-```json
-[
-  {
-    "id": "550e8400-e29b-41d4-a716-446655440000",
-    "name": "Arthas",
-    "stats": {
-      "maxHealth": 140,
-      "currentHealth": 82,
-      "baseAttack": 18,
-      "baseDefense": 5
-    },
-    "potions": 2,
-    "level": 3,
-    "xp": 45,
-    "lastSaveDate": "28/06/2026 16:45"
-  }
-]
-```
+Chiudere la `EntityManagerFactory` rilascia in modo pulito il connection pool e il file del database, senza bisogno di gestire timeout su un executor come nella versione precedente.
 
 ---
 
 ## Salvataggio manuale e scelta dell'utente
 
-Nella versione iniziale il salvataggio era automatico, rendendo impossibile distinguere partite con lo stesso nome e non lasciando controllo all'utente. Dopo la revisione del Prof. Rossi sono state introdotte queste modifiche:
+Il salvataggio resta **esplicitamente manuale**, una scelta di design mantenuta dalla revisione precedente e non toccata da questa migrazione:
 
-- **Salvataggio esplicitamente manuale:** il pulsante "Salva Partita" è visibile nell'arena ma abilitato solo dopo la vittoria. Il giocatore decide se e quando salvare.
-- **Campo `lastSaveDate`:** ogni salvataggio registra data e ora nel formato `dd/MM/yyyy HH:mm`, mostrata nella lista dei salvataggi per distinguere eroi omonimi o lo stesso eroe in momenti diversi.
-- **Identificazione tramite UUID:** ogni `Player` ha un campo `id` UUID assegnato alla creazione che persiste nel JSON; questo permette aggiornamenti (`put`) e cancellazioni (`remove`) per ID invece che per nome, rendendo il sistema robusto anche a nomi identici.
+- Il pulsante "Salva Partita" è visibile nell'arena solo dopo la vittoria di una battaglia; il giocatore decide se e quando salvare.
+- Il campo `lastSaveDate` registra data e ora nel formato `dd/MM/yyyy HH:mm`, mostrato nella lista dei salvataggi per distinguere eroi omonimi o lo stesso eroe in momenti diversi.
+- Ogni `Player` ha un `id` UUID assegnato alla creazione, usato come chiave primaria: gli aggiornamenti passano per `em.merge(player)` (semantica di upsert corretta perché l'id è già assegnato), non per un confronto sul nome.
+
+---
+
+## Permadeath: cancellazione reale dal database
+
+Alla morte del giocatore, `DefeatOutcomeHandler` invoca `service.deleteProgress(player)`, che delega a:
+
+```java
+@Override
+public void delete(Player player) {
+    EntityManager em = this.emf.createEntityManager();
+    try {
+        em.getTransaction().begin();
+        Player managed = em.find(Player.class, player.getId());
+        if (managed != null) em.remove(managed);
+        em.getTransaction().commit();
+    } catch (RuntimeException e) {
+        if (em.getTransaction().isActive()) em.getTransaction().rollback();
+        throw e;
+    } finally {
+        em.close();
+    }
+}
+```
+
+La riga viene eliminata dal database in un'unica transazione: non esiste alcuna finestra in cui il salvataggio esiste ancora in cache ma non più su disco (o viceversa), a differenza del modello JSON dove cache e file potevano restare temporaneamente disallineati durante il flush asincrono.
 
 ---
 
@@ -137,12 +160,13 @@ player.updateSaveDate()        → aggiorna lastSaveDate
 gameService.saveProgress(player)
          │  delega a
          ▼
-JsonPlayerRepository.save(player)
+HibernatePlayerRepository.save(player)
          │
-         ├─ cachedPlayers.put(id, player)   ← aggiornamento cache sincrono (O(1))
+         ▼
+EntityManager: begin() → em.merge(player) → commit() → close()
          │
-         └─ flushAsync(snapshot)            ← invio task asincrono all'ioExecutor
-                   │
-                   ▼ (su thread separato)
-              Scrivi su .tmp → ATOMIC_MOVE → savegame.json ✓
+         ▼
+Riga Player aggiornata (UPDATE) o creata (INSERT) nel file .mv.db ✓
 ```
+
+Non esistono più due fasi separate (cache sincrona + flush asincrono): l'intera operazione è una singola transazione JPA, atomica per costruzione.
